@@ -1,96 +1,168 @@
 package com.appendly;
 
-import java.io.BufferedWriter;
+import java.io.EOFException;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 
 public class AppendlyStore {
-    private final Path path;
+    public static final byte OP_PUT = 1;
+    public static final byte OP_DEL = 2;
+    private static final int HEADER_BYTES = 1 + Integer.BYTES + Integer.BYTES;
+
+    private final Path logFile;
     private final Map<String, Long> index = new HashMap<>();
     private long nextOffset = 0L;
 
-    AppendlyStore(Path folderPath) throws IOException {
-        Objects.requireNonNull(folderPath, "folderPath must not be null");
-        this.path = folderPath.resolve("data.log");
+    public record Record(byte op, String key, String value) {
+    }
+
+    AppendlyStore(Path userDir) throws IOException {
+        Objects.requireNonNull(userDir, "folderPath must not be null");
+        this.logFile = userDir.resolve("data.log");
         recover();
     }
 
-    private long appendLine(String line) throws IOException {
+    private long appendRecord(byte op, String key, String value) throws IOException {
+        byte[] keyBytes = key.getBytes(StandardCharsets.UTF_8);
+        byte[] valBytes = (op == OP_PUT) ? value.getBytes(StandardCharsets.UTF_8) : new byte[0];
+
         long startOffset = this.nextOffset;
-        String fullLine = line + System.lineSeparator();
-        byte[] bytes = fullLine.getBytes(StandardCharsets.UTF_8);
-        try (BufferedWriter writer = Files.newBufferedWriter(
-                path,
-                StandardOpenOption.CREATE,
-                StandardOpenOption.APPEND)) {
-            writer.write(fullLine);
+
+        try (RandomAccessFile raf = new RandomAccessFile(logFile.toFile(), "rw")) {
+            raf.seek(startOffset);
+            raf.writeByte(op);
+            raf.writeInt(keyBytes.length);
+            raf.writeInt(valBytes.length);
+            raf.write(keyBytes);
+
+            if (op == OP_PUT) {
+                raf.write(valBytes);
+            }
+            this.nextOffset = raf.getFilePointer();
         }
 
-        this.nextOffset = startOffset + bytes.length;
         return startOffset;
     }
 
-    public void put(String key, String value) throws IOException {
-        long startOffset = appendLine("PUT\t" + key + "\t" + value);
-        index.put(key, startOffset);
+    private static Record readRecord(RandomAccessFile raf) throws IOException {
+        long remaining = raf.length() - raf.getFilePointer();
+        if (remaining < HEADER_BYTES) {
+            return null;
+        }
+
+        byte op = raf.readByte();
+        int keyLen = raf.readInt();
+        int valLen = raf.readInt();
+
+        if (keyLen < 0 || valLen < 0) {
+            return null;
+        }
+
+        long payloadBytes = (long) keyLen + (long) valLen;
+
+        if (payloadBytes > raf.length() - raf.getFilePointer()) {
+            return null;
+        }
+
+        byte[] keyBytes = new byte[keyLen];
+        byte[] valBytes = new byte[valLen];
+
+        try {
+            raf.readFully(keyBytes);
+            if (valLen > 0) {
+                raf.readFully(valBytes);
+            }
+        } catch (EOFException eof) {
+            return null;
+        }
+
+        String key = new String(keyBytes, StandardCharsets.UTF_8);
+        String value = (op == OP_PUT) ? new String(valBytes, StandardCharsets.UTF_8) : null;
+        return new Record(op, key, value);
+    }
+
+    public synchronized void put(String key, String value) throws IOException {
+        if (key == null) {
+            throw new IllegalArgumentException("key can not be null");
+        }
+        long recordOffset = appendRecord(OP_PUT, key, value == null ? " " : value);
+        index.put(key, recordOffset);
 
     }
 
-    public String get(String key) throws IOException {
+    public synchronized String get(String key) throws IOException {
+        if (key == null) {
+            throw new IllegalArgumentException("key can not be null");
+        }
+
         Long offset = index.get(key);
-        if (offset == null || !Files.exists(path)) {
+        if (offset == null) {
             return null;
         }
-        try (RandomAccessFile raf = new RandomAccessFile(path.toFile(), "r")) {
+        try (RandomAccessFile raf = new RandomAccessFile(logFile.toFile(), "r")) {
             raf.seek(offset);
-            String line = raf.readLine();
-            if (line == null || !line.startsWith("PUT\t")) {
+            Record record = readRecord(raf);
+            if (record == null || record.op() != OP_PUT) {
                 return null;
             }
-            int secondTab = line.indexOf('\t', 4);
-            return secondTab >= 0 ? line.substring(secondTab + 1) : null;
+            return record.value();
         }
     }
 
     private void recover() throws IOException {
         index.clear();
         this.nextOffset = 0L;
-        if (!Files.exists(path)) {
-            return;
-        }
-        try (RandomAccessFile raf = new RandomAccessFile(path.toFile(), "r")) {
-            while (true) {
-                long lineStart = raf.getFilePointer();
-                String line = raf.readLine();
-                if (line == null) {
+
+        try (RandomAccessFile raf = new RandomAccessFile(logFile.toFile(), "r")) {
+            while (raf.getFilePointer() < raf.length()) {
+                long recordStart = raf.getFilePointer();
+                Record record = readRecord(raf);
+                if (record == null) {
+                    this.nextOffset = recordStart;
                     break;
                 }
-
-                if (line.startsWith("PUT\t")) {
-                    int secondTab = line.indexOf('\t', 4);
-                    if (secondTab >= 0) {
-                        String key = line.substring(4, secondTab);
-                        index.put(key, lineStart);
-                    }
-                } else if (line.startsWith("DEL\t")) {
-                    String key = line.substring(4);
-                    index.remove(key);
+                if (record.op() == OP_PUT) {
+                    index.put(record.key(), recordStart);
+                } else if (record.op() == OP_DEL) {
+                    index.remove(record.key());
                 }
-
-                nextOffset = raf.getFilePointer();
+                this.nextOffset = raf.getFilePointer();
             }
         }
     }
 
     public void delete(String key) throws IOException {
-        appendLine("DEL\t" + key);
+        if (key == null) {
+            return;
+        }
+
+        appendRecord(OP_DEL, key, "");
         index.remove(key);
+    }
+
+    public synchronized Map<String, String> readLiveEntries() throws FileNotFoundException, IOException {
+        Map<String, String> liveEntries = new LinkedHashMap<>();
+        try (RandomAccessFile raf = new RandomAccessFile(logFile.toFile(), "r")) {
+            while (raf.getFilePointer() < raf.length()) {
+                Record record = readRecord(raf);
+                if (record == null) {
+                    break;
+                }
+                if (record.op() == OP_PUT) {
+                    liveEntries.put(record.key(), record.value());
+                } else if (record.op() == OP_DEL) {
+                    liveEntries.remove(record.key());
+                }
+            }
+        }
+
+        return liveEntries;
     }
 }
