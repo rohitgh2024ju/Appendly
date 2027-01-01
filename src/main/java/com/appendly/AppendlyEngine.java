@@ -5,7 +5,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 public class AppendlyEngine {
@@ -69,23 +68,13 @@ public class AppendlyEngine {
             return;
         }
 
-        Map<String, String> liveEntries = new LinkedHashMap<>();
-        for (String line : Files.readAllLines(currLog)) {
-            if (line.startsWith("PUT\t")) {
-                int secondTab = line.indexOf('\t', 4);
-                if (secondTab >= 0) {
-                    String key = line.substring(4, secondTab);
-                    String value = line.substring(secondTab + 1);
-                    liveEntries.put(key, value);
-                }
-            } else if (line.startsWith("DEL\t")) {
-                String key = line.substring(4);
-                liveEntries.remove(key);
-            }
-        }
+        AppendlyStore currStore = storeFor(resolvedUser);
+        Map<String, String> liveEntries = currStore.readLiveEntries();
 
-        Path compDir = InitDirectory.init(); // workspace//logs//comp
-        Path stagedDir = compDir.resolve(resolvedUser); // workspace//logs//comp//user
+        Path compRoot = InitDirectory.init();
+        Path stagedDir = compRoot.resolve(resolvedUser);
+        Path stagedLog = stagedDir.resolve("data.log");
+
         Files.createDirectories(stagedDir);
 
         AppendlyStore compactedStore = new AppendlyStore(stagedDir);
@@ -93,10 +82,10 @@ public class AppendlyEngine {
             compactedStore.put(entry.getKey(), entry.getValue());
         }
 
-        Path stagedLog = stagedDir.resolve("data.log");
         if (Files.exists(stagedLog)) {
             Files.move(stagedLog, currLog, StandardCopyOption.REPLACE_EXISTING);
         }
+
         deleteDirectoryIfExists(stagedDir);
         stores.remove(resolvedUser);
     }
