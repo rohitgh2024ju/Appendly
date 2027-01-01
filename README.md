@@ -21,7 +21,7 @@
 
 ## Architecture
 
-```text
+```
 Caller (App.java)
    │
    ▼
@@ -34,10 +34,12 @@ AppendlyStore
    ├── RAM: Map<String, Long> index  (key -> byte offset in data.log)
    ├── RAM: long nextOffset          (end-of-file byte cursor)
    └── Disk: data.log                (PUT\tkey\tvalue  |  DEL\tkey)
-
+```
 
 ## Project Structure
 
+
+```
    Appendly/
 ├── src/
 │   ├── main/java/com/appendly/
@@ -48,19 +50,26 @@ AppendlyStore
 │   └── test/java/com/appendly/   # Unit & recovery tests (planned)
 ├── pom.xml
 └── README.md
-
+```
 
 ## Log format
+
+```
 Operation   Format  Example
 Write / Overwrite   PUT\t<key>\t<value>     PUT	city Kolkata
 Delete (tombstone)  DEL\t<key>     DEL	city
+```
 
 ## Quick Start (Build & Run)
+
+```
 mvn compile
 mvn exec:java -Dexec.mainClass="com.appendly.App"
-
+```
 
 ## Quick Example
+
+```
 package com.appendly;
 
 import java.io.IOException;
@@ -82,7 +91,7 @@ public class App {
         engine.compact("rohit");
     }
 }
-
+```
 
 ## Key Limitations
 - Encoding & framing: Log writes use UTF-8, while compaction/recovery reads rely on default-charset / RandomAccessFile.readLine() semantics. Keys or values containing tabs (\t) or newlines can break record parsing.
