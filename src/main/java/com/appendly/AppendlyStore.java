@@ -1,10 +1,10 @@
 package com.appendly;
 
 import java.io.EOFException;
-import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -25,7 +25,11 @@ public class AppendlyStore {
 
     AppendlyStore(Path userDir) throws IOException {
         Objects.requireNonNull(userDir, "folderPath must not be null");
+        Files.createDirectories(userDir);
         this.logFile = userDir.resolve("data.log");
+        if (!Files.exists(this.logFile)) {
+            Files.createFile(this.logFile);
+        }
         recover();
     }
 
@@ -58,6 +62,10 @@ public class AppendlyStore {
         }
 
         byte op = raf.readByte();
+        if (op != OP_PUT && op != OP_DEL) {
+            return null;
+        }
+
         int keyLen = raf.readInt();
         int valLen = raf.readInt();
 
@@ -66,7 +74,6 @@ public class AppendlyStore {
         }
 
         long payloadBytes = (long) keyLen + (long) valLen;
-
         if (payloadBytes > raf.length() - raf.getFilePointer()) {
             return null;
         }
@@ -92,9 +99,8 @@ public class AppendlyStore {
         if (key == null) {
             throw new IllegalArgumentException("key can not be null");
         }
-        long recordOffset = appendRecord(OP_PUT, key, value == null ? " " : value);
+        long recordOffset = appendRecord(OP_PUT, key, value == null ? "" : value);
         index.put(key, recordOffset);
-
     }
 
     public synchronized String get(String key) throws IOException {
@@ -138,7 +144,7 @@ public class AppendlyStore {
         }
     }
 
-    public void delete(String key) throws IOException {
+    public synchronized void delete(String key) throws IOException {
         if (key == null) {
             return;
         }
@@ -147,7 +153,7 @@ public class AppendlyStore {
         index.remove(key);
     }
 
-    public synchronized Map<String, String> readLiveEntries() throws FileNotFoundException, IOException {
+    public synchronized Map<String, String> readLiveEntries() throws IOException {
         Map<String, String> liveEntries = new LinkedHashMap<>();
         try (RandomAccessFile raf = new RandomAccessFile(logFile.toFile(), "r")) {
             while (raf.getFilePointer() < raf.length()) {
